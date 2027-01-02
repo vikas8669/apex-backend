@@ -719,6 +719,9 @@ export async function createStudent(
   input: {
     readonly username: string;
     readonly fullName: string;
+    readonly fatherName?: string;
+    readonly motherName?: string;
+    readonly address?: string;
     readonly email?: string;
     readonly phone?: string;
     readonly password: string;
@@ -807,6 +810,9 @@ export async function createStudent(
         instituteId: actor.instituteId,
         username: normalizedUsername,
         fullName: input.fullName.trim(),
+        ...(input.fatherName?.trim() ? { fatherName: input.fatherName.trim() } : {}),
+        ...(input.motherName?.trim() ? { motherName: input.motherName.trim() } : {}),
+        ...(input.address?.trim() ? { address: input.address.trim() } : {}),
         ...(normalizedEmail ? { email: normalizedEmail } : {}),
         ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
         role: 'student' as const,
@@ -901,6 +907,9 @@ export async function updateStudent(
   studentId: string,
   input: {
     readonly fullName?: string;
+    readonly fatherName?: string;
+    readonly motherName?: string;
+    readonly address?: string;
     readonly email?: string;
     readonly phone?: string;
     readonly classId?: string;
@@ -928,6 +937,13 @@ export async function updateStudent(
     {
       $set: {
         ...(input.fullName ? { fullName: input.fullName } : {}),
+        ...(input.fatherName !== undefined
+          ? { fatherName: input.fatherName.trim() }
+          : {}),
+        ...(input.motherName !== undefined
+          ? { motherName: input.motherName.trim() }
+          : {}),
+        ...(input.address !== undefined ? { address: input.address.trim() } : {}),
         ...(input.email ? { email: input.email.toLowerCase() } : {}),
         ...(input.phone ? { phone: input.phone } : {}),
         ...(input.classId ? { classId: input.classId } : {}),

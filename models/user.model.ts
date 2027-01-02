@@ -7,6 +7,9 @@ export interface UserDocument extends Document {
   readonly email?: string;
   readonly phone?: string;
   readonly fullName: string;
+  readonly fatherName?: string;
+  readonly motherName?: string;
+  readonly address?: string;
   readonly role: UserRole;
   readonly status: AccountStatus;
   readonly passwordHash: string;
@@ -34,6 +37,9 @@ const UserSchema = new Schema<UserDocument>(
     email: { type: String, trim: true, lowercase: true },
     phone: { type: String, trim: true },
     fullName: { type: String, required: true, trim: true },
+    fatherName: { type: String, trim: true },
+    motherName: { type: String, trim: true },
+    address: { type: String, trim: true },
     role: { type: String, enum: USER_ROLES, required: true },
     status: {
       type: String,

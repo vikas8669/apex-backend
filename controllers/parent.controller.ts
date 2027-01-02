@@ -1,5 +1,6 @@
 import {
   assertParentOwnsStudentLink,
+  createParentAccount,
   getParentChildAttendance,
   getParentChildHolidays,
   getParentChildResults,
@@ -8,14 +9,35 @@ import {
   getParentDashboard,
   getParentNotifications,
   linkParentToStudents,
+  listParents,
 } from '../services/parent.service';
 import { generateStudentProgressReport } from '../services/report.service';
-import { sendSuccess } from '../utils/api-response';
+import { sendPaginated, sendSuccess } from '../utils/api-response';
 import {
   asyncHandler,
   getTraceContext,
   requireActor,
 } from '../utils/async-handler';
+
+export const createParentAccountController = asyncHandler(async (req, res) => {
+  const created = await createParentAccount(
+    requireActor(req),
+    req.body,
+    getTraceContext(req),
+  );
+  sendSuccess(res, created, {
+    statusCode: 201,
+    message: 'Parent profile and credentials created cleanly.',
+  });
+});
+
+export const listParentsController = asyncHandler(async (req, res) => {
+  const result = await listParents(
+    requireActor(req),
+    req.query as Record<string, unknown>,
+  );
+  sendPaginated(res, result);
+});
 
 export const linkParentChildrenController = asyncHandler(async (req, res) => {
   const updated = await linkParentToStudents(

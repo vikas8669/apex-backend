@@ -17,7 +17,11 @@ import {
 } from '../controllers/academic.controller';
 import { updateInstituteLocationController } from '../controllers/holiday.controller';
 import { listAuditLogsController } from '../controllers/audit.controller';
-import { linkParentChildrenController } from '../controllers/parent.controller';
+import {
+  createParentAccountController,
+  linkParentChildrenController,
+  listParentsController,
+} from '../controllers/parent.controller';
 import { authenticateJwt } from '../middleware/auth.middleware';
 import { sensitiveActionRateLimiter } from '../middleware/rate-limit.middleware';
 import { requireRoles } from '../middleware/rbac.middleware';
@@ -27,9 +31,11 @@ import {
   createAdminAccountBodySchema,
   createClassBatchBodySchema,
   createEnrollmentBodySchema,
+  createParentAccountBodySchema,
   createSessionBodySchema,
   createTimetableSlotBodySchema,
   linkParentChildrenBodySchema,
+  listParentsQuerySchema,
   updateInstituteLocationBodySchema,
   updateTimetableSlotBodySchema,
 } from '../validations/academic.validation';
@@ -115,6 +121,16 @@ adminRouter.patch(
   updateInstituteLocationController,
 );
 
+adminRouter.get(
+  '/parents',
+  validateRequest({ query: listParentsQuerySchema }),
+  listParentsController,
+);
+adminRouter.post(
+  '/parents',
+  validateRequest({ body: createParentAccountBodySchema }),
+  createParentAccountController,
+);
 adminRouter.post(
   '/parents/link',
   validateRequest({ body: linkParentChildrenBodySchema }),

@@ -63,6 +63,9 @@ const optionalPhoneSchema = z.preprocess(
 export const createStudentBodySchema = z.object({
   username: z.string().trim().min(3).max(80),
   fullName: z.string().trim().min(2).max(120),
+  fatherName: z.string().trim().max(120).optional(),
+  motherName: z.string().trim().max(120).optional(),
+  address: z.string().trim().max(400).optional(),
   email: optionalEmailSchema,
   phone: optionalPhoneSchema,
   password: z.string().min(8).max(128),
@@ -75,6 +78,9 @@ export const createStudentBodySchema = z.object({
 
 export const updateStudentBodySchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
+  fatherName: z.string().trim().max(120).optional(),
+  motherName: z.string().trim().max(120).optional(),
+  address: z.string().trim().max(400).optional(),
   email: optionalEmailSchema,
   phone: optionalPhoneSchema,
   classId: nonEmptyIdSchema.optional(),
@@ -202,11 +208,50 @@ export const listCalendarQuerySchema = paginationQuerySchema.extend({
   category: z.enum(['HOLIDAY', 'EXAM', 'EVENT', 'TIMETABLE_CHANGE']).optional(),
 });
 
-export const linkParentChildrenBodySchema = z.object({
-  parentId: nonEmptyIdSchema,
-  studentIds: z.array(nonEmptyIdSchema).min(1).max(20),
-  mode: z.enum(['REPLACE', 'APPEND', 'REMOVE']).default('APPEND'),
+export const createParentAccountBodySchema = z
+  .object({
+    username: z.string().trim().min(3).max(80),
+    fullName: z.string().trim().min(2).max(120).optional(),
+    fatherName: z.string().trim().min(2).max(120).optional(),
+    motherName: z.string().trim().max(120).optional(),
+    phone: z.string().trim().min(7).max(20),
+    email: optionalEmailSchema,
+    address: z.string().trim().max(400).optional(),
+    password: z.string().min(8).max(128),
+    linkedStudentIds: z
+      .array(nonEmptyIdSchema)
+      .min(1, 'Select at least one registered student to link.')
+      .max(20),
+  })
+  .refine(
+    (d) =>
+      Boolean(
+        (d.fullName && d.fullName.trim().length >= 2) ||
+          (d.fatherName && d.fatherName.trim().length >= 2),
+      ),
+    {
+      message: 'Parent display name must be at least 2 characters.',
+      path: ['fullName'],
+    },
+  );
+
+export const listParentsQuerySchema = paginationQuerySchema.extend({
+  status: z.enum(['ACTIVE', 'INACTIVE', 'SUSPENDED']).optional(),
+  search: z.string().trim().max(100).optional(),
 });
+
+export const linkParentChildrenBodySchema = z.union([
+  z.object({
+    parentId: nonEmptyIdSchema,
+    studentIds: z.array(nonEmptyIdSchema).min(1).max(20),
+    mode: z.enum(['REPLACE', 'APPEND', 'REMOVE']).default('APPEND'),
+  }),
+  z.object({
+    parentUsername: z.string().trim().min(3).max(80),
+    studentId: nonEmptyIdSchema,
+    mode: z.enum(['REPLACE', 'APPEND', 'REMOVE']).default('APPEND'),
+  }),
+]);
 
 export const listStudentsQuerySchema = paginationQuerySchema.extend({
   classId: nonEmptyIdSchema.optional(),

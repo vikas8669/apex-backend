@@ -52,6 +52,33 @@ async function assertCanAccessStudentCardOrVerify(
   }
 }
 
+async function resolveLinkedParentFallback(
+  instituteId: string,
+  studentId: string,
+): Promise<{
+  readonly fatherName?: string;
+  readonly motherName?: string;
+  readonly address?: string;
+} | null> {
+  const maybeParent = await UserModel.findOne({
+    instituteId,
+    role: 'parent',
+    linkedStudentIds: studentId,
+  })
+    .select('role fullName fatherName motherName address')
+    .lean();
+
+  if (!maybeParent || maybeParent.role !== 'parent') {
+    return null;
+  }
+
+  return {
+    fatherName: maybeParent.fatherName ?? maybeParent.fullName,
+    motherName: maybeParent.motherName,
+    address: maybeParent.address,
+  };
+}
+
 export async function issueStudentIdCard(
   actor: AuthenticatedActor,
   studentId: string,
@@ -80,11 +107,16 @@ export async function issueStudentIdCard(
     throw AppError.conflict('Cannot issue an ID card for an inactive or suspended student.');
   }
 
-  const classBatch = student.classId
-    ? await ClassBatchModel.findById(student.classId)
-        .select('className batchName classCode batchCode')
-        .lean()
-    : null;
+  const [classBatch, parentFallback] = await Promise.all([
+    student.classId
+      ? ClassBatchModel.findById(student.classId)
+          .select('className batchName classCode batchCode')
+          .lean()
+      : null,
+    !student.fatherName || !student.address
+      ? resolveLinkedParentFallback(actor.instituteId, studentId)
+      : null,
+  ]);
 
   const verificationToken = generateOpaqueIdToken(24);
   const rollSlug = (student.rollNumber ?? studentId.slice(-4))
@@ -133,6 +165,9 @@ export async function issueStudentIdCard(
     instituteLogoUrl: institute?.logoUrl ?? null,
     studentPhotoUrl: student.avatarUrl ?? null,
     studentName: student.fullName,
+    fatherName: student.fatherName ?? parentFallback?.fatherName ?? null,
+    motherName: student.motherName ?? parentFallback?.motherName ?? null,
+    studentAddress: student.address ?? parentFallback?.address ?? null,
     rollNumber: student.rollNumber ?? 'N/A',
     className: classBatch?.className ?? null,
     batchName: classBatch?.batchName ?? null,
@@ -173,11 +208,16 @@ export async function getStudentIdCard(
     throw AppError.forbidden('This student ID card has been revoked.');
   }
 
-  const classBatch = student.classId
-    ? await ClassBatchModel.findById(student.classId)
-        .select('className batchName')
-        .lean()
-    : null;
+  const [classBatch, parentFallback] = await Promise.all([
+    student.classId
+      ? ClassBatchModel.findById(student.classId)
+          .select('className batchName')
+          .lean()
+      : null,
+    !student.fatherName || !student.address
+      ? resolveLinkedParentFallback(actor.instituteId, studentId)
+      : null,
+  ]);
 
   return {
     cardId: String(card._id),
@@ -189,6 +229,9 @@ export async function getStudentIdCard(
     instituteLogoUrl: institute?.logoUrl ?? null,
     studentPhotoUrl: student.avatarUrl ?? null,
     studentName: student.fullName,
+    fatherName: student.fatherName ?? parentFallback?.fatherName ?? null,
+    motherName: student.motherName ?? parentFallback?.motherName ?? null,
+    studentAddress: student.address ?? parentFallback?.address ?? null,
     rollNumber: student.rollNumber ?? 'N/A',
     className: classBatch?.className ?? null,
     batchName: classBatch?.batchName ?? null,
@@ -260,7 +303,7 @@ export async function verifyStudentIdQr(
     instituteId: actor.instituteId,
     role: 'student',
   })
-    .select('instituteId fullName rollNumber classId batchId avatarUrl status')
+    .select('instituteId fullName fatherName rollNumber classId batchId avatarUrl status')
     .lean();
 
   if (!student) {
@@ -311,6 +354,7 @@ export async function verifyStudentIdQr(
     instituteName: institute?.name ?? 'APEX SCHOOLER',
     instituteLogoUrl: institute?.logoUrl ?? null,
     studentName: student.fullName,
+    fatherName: student.fatherName ?? null,
     studentPhotoUrl: student.avatarUrl ?? null,
     rollNumber: student.rollNumber ?? 'N/A',
     className: classBatch?.className ?? null,
@@ -341,7 +385,9 @@ export async function listStudentIdCards(actor: AuthenticatedActor) {
 
   const [students, institute] = await Promise.all([
     UserModel.find(studentFilter)
-      .select('fullName rollNumber classId batchId avatarUrl status')
+      .select(
+        'fullName fatherName motherName address rollNumber classId batchId avatarUrl status',
+      )
       .sort({ rollNumber: 1, fullName: 1 })
       .limit(200)
       .lean(),
@@ -353,7 +399,7 @@ export async function listStudentIdCards(actor: AuthenticatedActor) {
     new Set(students.map((s) => s.classId).filter((id): id is string => Boolean(id))),
   );
 
-  const [cards, classes] = await Promise.all([
+  const [cards, classes, rawParents] = await Promise.all([
     studentIds.length > 0
       ? StudentIdCardModel.find({
           instituteId: actor.instituteId,
@@ -365,18 +411,53 @@ export async function listStudentIdCards(actor: AuthenticatedActor) {
           .select('className batchName')
           .lean()
       : [],
+    studentIds.length > 0
+      ? UserModel.find({
+          instituteId: actor.instituteId,
+          role: 'parent',
+          linkedStudentIds: { $in: studentIds },
+        })
+          .select('role fullName fatherName motherName address linkedStudentIds')
+          .lean()
+      : [],
   ]);
 
   const cardByStudentId = new Map(cards.map((c) => [c.studentId, c]));
   const classById = new Map(classes.map((c) => [String(c._id), c]));
+  const parentByStudentId = new Map<
+    string,
+    {
+      readonly fatherName?: string;
+      readonly motherName?: string;
+      readonly address?: string;
+    }
+  >();
+  if (Array.isArray(rawParents)) {
+    for (const p of rawParents) {
+      if (p.role !== 'parent') continue;
+      for (const sid of p.linkedStudentIds ?? []) {
+        if (!parentByStudentId.has(sid)) {
+          parentByStudentId.set(sid, {
+            fatherName: p.fatherName ?? p.fullName,
+            motherName: p.motherName,
+            address: p.address,
+          });
+        }
+      }
+    }
+  }
 
   return students.map((student) => {
     const studentId = String(student._id);
     const card = cardByStudentId.get(studentId) ?? null;
     const classBatch = student.classId ? classById.get(student.classId) : null;
+    const linkedParent = parentByStudentId.get(studentId);
     return {
       studentId,
       studentName: student.fullName,
+      fatherName: student.fatherName ?? linkedParent?.fatherName ?? null,
+      motherName: student.motherName ?? linkedParent?.motherName ?? null,
+      studentAddress: student.address ?? linkedParent?.address ?? null,
       rollNumber: student.rollNumber ?? '',
       classId: student.classId ?? null,
       batchId: student.batchId ?? null,

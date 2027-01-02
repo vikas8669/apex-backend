@@ -1,3 +1,5 @@
+import bcrypt from 'bcryptjs';
+import mongoose from 'mongoose';
 import type { AuthenticatedActor } from '../middleware/auth.middleware';
 import {
   CalendarEventModel,
@@ -12,6 +14,8 @@ import { NotificationModel } from '../models/notification.model';
 import { UserModel } from '../models/user.model';
 import { AppError } from '../utils/app-error';
 import { getTodayIstCalendarDate } from '../utils/date-time';
+import { escapeSearchRegex, parsePagination } from '../utils/pagination';
+import { runInTransaction } from '../utils/transaction';
 import { recordAuditLog } from './audit.service';
 import {
   sanitizeUserForClient,
@@ -21,68 +25,344 @@ import { getStudentAttendanceSummary } from './attendance.service';
 import { listMyNotifications } from './notification.service';
 import { getStudentResults } from './results.service';
 
-export async function linkParentToStudents(
+async function syncParentDetailsToStudents(params: {
+  readonly instituteId: string;
+  readonly studentIds: readonly string[];
+  readonly fatherName?: string;
+  readonly motherName?: string;
+  readonly address?: string;
+  readonly overwriteExisting?: boolean;
+  readonly session?: mongoose.ClientSession | null;
+}) {
+  if (params.studentIds.length === 0) return;
+
+  if (!params.overwriteExisting) {
+    if (params.fatherName?.trim()) {
+      await UserModel.updateMany(
+        {
+          _id: { $in: params.studentIds },
+          instituteId: params.instituteId,
+          role: 'student',
+          $or: [
+            { fatherName: { $exists: false } },
+            { fatherName: '' },
+            { fatherName: null },
+          ],
+        },
+        { $set: { fatherName: params.fatherName.trim() } },
+        params.session ? { session: params.session } : undefined,
+      );
+    }
+    return;
+  }
+
+  const studentPatch: Record<string, string> = {};
+  if (params.fatherName?.trim()) studentPatch.fatherName = params.fatherName.trim();
+  if (params.motherName?.trim()) studentPatch.motherName = params.motherName.trim();
+  if (params.address?.trim()) studentPatch.address = params.address.trim();
+  if (Object.keys(studentPatch).length === 0) return;
+
+  await UserModel.updateMany(
+    {
+      _id: { $in: params.studentIds },
+      instituteId: params.instituteId,
+      role: 'student',
+    },
+    { $set: studentPatch },
+    params.session ? { session: params.session } : undefined,
+  );
+}
+
+export async function createParentAccount(
   actor: AuthenticatedActor,
   input: {
-    readonly parentId: string;
-    readonly studentIds: readonly string[];
-    readonly mode: 'REPLACE' | 'APPEND' | 'REMOVE';
+    readonly username: string;
+    readonly fullName?: string;
+    readonly fatherName?: string;
+    readonly motherName?: string;
+    readonly phone: string;
+    readonly email?: string;
+    readonly address?: string;
+    readonly password: string;
+    readonly linkedStudentIds: readonly string[];
   },
   trace?: RequestTraceContext,
 ) {
   if (actor.role !== 'admin') {
-    throw AppError.forbidden('Only administrators can manage parent-child account links.');
+    throw AppError.forbidden('Only administrators can create parent profiles.');
   }
 
-  const parent = await UserModel.findOne({
-    _id: input.parentId,
-    instituteId: actor.instituteId,
-    role: 'parent',
-  });
-  if (!parent) {
-    throw AppError.notFound('Target parent account was not found.');
+  const normalizedUsername = input.username.trim().toLowerCase();
+  const normalizedEmail = input.email?.trim()
+    ? input.email.trim().toLowerCase()
+    : undefined;
+  const displayName = (input.fullName ?? input.fatherName ?? '').trim();
+  if (displayName.length < 2) {
+    throw AppError.validation('Parent display name must be at least 2 characters.');
+  }
+  const phone = input.phone.trim();
+  const fatherName = input.fatherName?.trim() || undefined;
+  const motherName = input.motherName?.trim() || undefined;
+  const address = input.address?.trim() || undefined;
+  const linkedStudentIds = Array.from(new Set(input.linkedStudentIds ?? []));
+  if (linkedStudentIds.length === 0) {
+    throw AppError.validation('Select at least one registered student to link.');
+  }
+  const isLiveDb = mongoose.connection.readyState === 1;
+
+  if (isLiveDb) {
+    const dupUser = await UserModel.findOne({
+      instituteId: actor.instituteId,
+      username: normalizedUsername,
+    })
+      .select('_id')
+      .lean();
+    if (dupUser) {
+      throw AppError.conflict(
+        `Username "${normalizedUsername}" is already in use. Please choose another username.`,
+      );
+    }
   }
 
   const validStudents = await UserModel.find({
-    _id: { $in: input.studentIds },
+    _id: { $in: linkedStudentIds },
     instituteId: actor.instituteId,
     role: 'student',
   })
     .select('_id')
     .lean();
 
-  if (validStudents.length !== input.studentIds.length) {
+  if (validStudents.length !== linkedStudentIds.length) {
+    throw AppError.notFound(
+      'One or more selected students were not found in this institute.',
+    );
+  }
+
+  const passwordHash = await bcrypt.hash(input.password, 12);
+
+  return runInTransaction(async (session) => {
+    const parentPayload = {
+      instituteId: actor.instituteId,
+      username: normalizedUsername,
+      fullName: displayName,
+      ...(fatherName ? { fatherName } : {}),
+      ...(motherName ? { motherName } : {}),
+      phone,
+      ...(address ? { address } : {}),
+      ...(normalizedEmail ? { email: normalizedEmail } : {}),
+      role: 'parent' as const,
+      status: 'ACTIVE' as const,
+      passwordHash,
+      linkedStudentIds,
+    };
+
+    const createdParent = session
+      ? (await UserModel.create([parentPayload], { session }))[0]!
+      : await UserModel.create(parentPayload);
+
+    await syncParentDetailsToStudents({
+      instituteId: actor.instituteId,
+      studentIds: linkedStudentIds,
+      fatherName: fatherName ?? displayName,
+      motherName,
+      address,
+      overwriteExisting: Boolean(fatherName || motherName || address),
+      session,
+    });
+
+    await recordAuditLog(
+      {
+        instituteId: actor.instituteId,
+        category: 'USER',
+        action: 'PARENT_CREATED',
+        actorId: actor.userId,
+        actorName: actor.fullName,
+        actorRole: actor.role,
+        targetEntityType: 'User',
+        targetEntityId: String(createdParent._id),
+        nextState: {
+          username: normalizedUsername,
+          fullName: displayName,
+          linkedStudentIds,
+        },
+        reason: 'Administrator created parent profile linked to registered student(s).',
+        requestId: trace?.requestId,
+        ipAddress: trace?.ipAddress,
+      },
+      session,
+    );
+
+    return sanitizeUserForClient(createdParent);
+  });
+}
+
+export async function listParents(
+  actor: AuthenticatedActor,
+  query: Record<string, unknown>,
+) {
+  if (actor.role !== 'admin') {
+    throw AppError.forbidden('Only administrators can browse institute parent profiles.');
+  }
+
+  const { page, limit, skip } = parsePagination(query);
+  const filter: Record<string, unknown> = {
+    instituteId: actor.instituteId,
+    role: 'parent',
+  };
+
+  if (typeof query.status === 'string' && query.status.length > 0) {
+    filter.status = query.status;
+  }
+  if (typeof query.search === 'string' && query.search.trim().length > 0) {
+    const safeRx = new RegExp(escapeSearchRegex(query.search.trim()), 'i');
+    filter.$or = [
+      { fullName: safeRx },
+      { fatherName: safeRx },
+      { motherName: safeRx },
+      { username: safeRx },
+      { phone: safeRx },
+    ];
+  }
+
+  const [docs, totalItems] = await Promise.all([
+    UserModel.find(filter)
+      .sort({ createdAt: -1, fullName: 1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    UserModel.countDocuments(filter),
+  ]);
+
+  const allLinkedIds = Array.from(
+    new Set(docs.flatMap((p) => p.linkedStudentIds ?? [])),
+  );
+  const linkedStudents =
+    allLinkedIds.length > 0
+      ? await UserModel.find({
+          _id: { $in: allLinkedIds },
+          instituteId: actor.instituteId,
+          role: 'student',
+        })
+          .select('fullName rollNumber classId')
+          .lean()
+      : [];
+
+  const studentById = new Map(
+    linkedStudents.map((s) => [
+      String(s._id),
+      {
+        id: String(s._id),
+        fullName: s.fullName,
+        rollNumber: s.rollNumber ?? '',
+        classId: s.classId ?? null,
+      },
+    ]),
+  );
+
+  return {
+    items: docs.map((p) => ({
+      ...sanitizeUserForClient(p),
+      linkedStudents: (p.linkedStudentIds ?? [])
+        .map((sid) => studentById.get(sid))
+        .filter((s): s is NonNullable<typeof s> => Boolean(s)),
+    })),
+    page,
+    limit,
+    totalItems,
+  };
+}
+
+export async function linkParentToStudents(
+  actor: AuthenticatedActor,
+  input:
+    | {
+        readonly parentId: string;
+        readonly studentIds: readonly string[];
+        readonly mode: 'REPLACE' | 'APPEND' | 'REMOVE';
+      }
+    | {
+        readonly parentUsername: string;
+        readonly studentId: string;
+        readonly mode?: 'REPLACE' | 'APPEND' | 'REMOVE';
+      },
+  trace?: RequestTraceContext,
+) {
+  if (actor.role !== 'admin') {
+    throw AppError.forbidden('Only administrators can manage parent-child account links.');
+  }
+
+  const mode = input.mode ?? 'APPEND';
+  const parent =
+    'parentId' in input
+      ? await UserModel.findOne({
+          _id: input.parentId,
+          instituteId: actor.instituteId,
+          role: 'parent',
+        })
+      : await UserModel.findOne({
+          instituteId: actor.instituteId,
+          role: 'parent',
+          username: input.parentUsername.trim().toLowerCase(),
+        });
+
+  if (!parent) {
+    throw AppError.notFound('Target parent account was not found.');
+  }
+
+  const parentId = String(parent._id);
+  const studentIds =
+    'studentIds' in input ? input.studentIds : [input.studentId];
+
+  const validStudents = await UserModel.find({
+    _id: { $in: studentIds },
+    instituteId: actor.instituteId,
+    role: 'student',
+  })
+    .select('_id')
+    .lean();
+
+  if (validStudents.length !== studentIds.length) {
     throw AppError.notFound(
       'One or more target student accounts were not found in this institute.',
     );
   }
 
   const currentSet = new Set(parent.linkedStudentIds ?? []);
-  if (input.mode === 'REPLACE') {
+  if (mode === 'REPLACE') {
     currentSet.clear();
-    for (const sid of input.studentIds) currentSet.add(sid);
-  } else if (input.mode === 'APPEND') {
-    for (const sid of input.studentIds) currentSet.add(sid);
+    for (const sid of studentIds) currentSet.add(sid);
+  } else if (mode === 'APPEND') {
+    for (const sid of studentIds) currentSet.add(sid);
   } else {
-    for (const sid of input.studentIds) currentSet.delete(sid);
+    for (const sid of studentIds) currentSet.delete(sid);
   }
 
   const nextLinkedIds = Array.from(currentSet);
   const updated = await UserModel.findOneAndUpdate(
-    { _id: input.parentId, instituteId: actor.instituteId },
+    { _id: parentId, instituteId: actor.instituteId },
     { $set: { linkedStudentIds: nextLinkedIds } },
     { new: true },
   ).lean();
 
+  if (mode !== 'REMOVE') {
+    await syncParentDetailsToStudents({
+      instituteId: actor.instituteId,
+      studentIds,
+      fatherName: parent.fatherName ?? parent.fullName,
+      motherName: parent.motherName,
+      address: parent.address,
+    });
+  }
+
   await recordAuditLog({
     instituteId: actor.instituteId,
     category: 'PARENT_LINK',
-    action: `PARENT_CHILDREN_${input.mode}`,
+    action: `PARENT_CHILDREN_${mode}`,
     actorId: actor.userId,
     actorName: actor.fullName,
     actorRole: actor.role,
     targetEntityType: 'User',
-    targetEntityId: input.parentId,
+    targetEntityId: parentId,
     previousState: { linkedStudentIds: parent.linkedStudentIds },
     nextState: { linkedStudentIds: nextLinkedIds },
     reason: 'Administrator updated secure parent-child mapping.',

@@ -50,8 +50,8 @@ describe('MCQ Creation, Randomization, Odd/Even Variants & Answer-Key Privacy', 
     mock.restoreAll();
   });
 
-  it('splits questions into Odd/Even Set A and Set B with balanced count and marks', () => {
-    const equalQuestions = [1, 2, 3, 4, 5, 6].map((n) => ({
+  it('orders ALL questions into Odd-first Set A and Even-first Set B with full counts and full marks', () => {
+    const sixQuestions = [1, 2, 3, 4, 5, 6].map((n) => ({
       id: `q-${n}`,
       prompt: `Question ${n}`,
       marks: 2,
@@ -63,29 +63,57 @@ describe('MCQ Creation, Randomization, Odd/Even Variants & Answer-Key Privacy', 
       ],
     }));
 
-    const equalSplit = splitOddEvenBalancedSets(equalQuestions);
+    const fullSets = splitOddEvenBalancedSets(sixQuestions);
     assert.deepEqual(
-      equalSplit.setA.map((q) => q.id),
-      ['q-1', 'q-3', 'q-5'],
+      fullSets.setA.map((q) => q.id),
+      ['q-1', 'q-3', 'q-5', 'q-2', 'q-4', 'q-6'],
     );
     assert.deepEqual(
-      equalSplit.setB.map((q) => q.id),
-      ['q-2', 'q-4', 'q-6'],
+      fullSets.setB.map((q) => q.id),
+      ['q-2', 'q-4', 'q-6', 'q-1', 'q-3', 'q-5'],
     );
-    assert.equal(equalSplit.setAMarks, 6);
-    assert.equal(equalSplit.setBMarks, 6);
+    assert.equal(fullSets.setAMarks, 12);
+    assert.equal(fullSets.setBMarks, 12);
 
-    const weightedQuestions = [
-      { ...equalQuestions[0]!, marks: 2 },
-      { ...equalQuestions[1]!, marks: 2 },
-      { ...equalQuestions[2]!, marks: 4 },
-      { ...equalQuestions[3]!, marks: 4 },
-    ];
-    const weightedSplit = splitOddEvenBalancedSets(weightedQuestions);
-    assert.equal(weightedSplit.setA.length, 2);
-    assert.equal(weightedSplit.setB.length, 2);
-    assert.equal(weightedSplit.setAMarks, 6);
-    assert.equal(weightedSplit.setBMarks, 6);
+    const eightQuestions = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({
+      id: `q8-${n}`,
+      prompt: `Q8 #${n}`,
+      marks: 1,
+      options: [
+        { optionId: `q8-${n}-a`, text: 'A' },
+        { optionId: `q8-${n}-b`, text: 'B' },
+        { optionId: `q8-${n}-c`, text: 'C' },
+        { optionId: `q8-${n}-d`, text: 'D' },
+      ],
+    }));
+    const builtOddFirst = buildPresentedMcqQuestions({
+      questions: eightQuestions,
+      questionOrderMode: 'ODD_EVEN',
+      shuffleOptions: false,
+      preferredOddEvenSet: 'SET_A',
+      seed: 123,
+    });
+    const builtEvenFirst = buildPresentedMcqQuestions({
+      questions: eightQuestions,
+      questionOrderMode: 'ODD_EVEN',
+      shuffleOptions: false,
+      preferredOddEvenSet: 'SET_B',
+      seed: 123,
+    });
+    assert.equal(builtOddFirst.presentedQuestions.length, 8);
+    assert.equal(builtEvenFirst.presentedQuestions.length, 8);
+    assert.deepEqual(
+      builtOddFirst.presentedQuestions.map((q) => q.questionId),
+      ['q8-1', 'q8-3', 'q8-5', 'q8-7', 'q8-2', 'q8-4', 'q8-6', 'q8-8'],
+    );
+    assert.deepEqual(
+      builtEvenFirst.presentedQuestions.map((q) => q.questionId),
+      ['q8-2', 'q8-4', 'q8-6', 'q8-8', 'q8-1', 'q8-3', 'q8-5', 'q8-7'],
+    );
+    assert.deepEqual(
+      builtOddFirst.presentedQuestions.map((q) => q.sequenceNumber),
+      [1, 2, 3, 4, 5, 6, 7, 8],
+    );
   });
 
   it('preserves optionId mapping after shuffling options and reassigns A/B/C/D labels', () => {
@@ -276,13 +304,17 @@ describe('MCQ Creation, Randomization, Odd/Even Variants & Answer-Key Privacy', 
       return storedAttempt;
     });
 
-    // 4. Student starts attempt -> receives variant questions without answer keys
+    // 4. Student starts attempt -> receives ALL questions in Roll-No Set A order without answer keys
     const startRes = await request(app)
       .post('/api/v1/examinations/mcq-1/mcq/start')
       .set('Authorization', `Bearer ${tokenFor('student-1', 'student')}`);
     assert.equal(startRes.status, 200);
     assert.equal(startRes.body.data.status, 'IN_PROGRESS');
     assert.equal(startRes.body.data.variantCode, 'SET_A');
+    assert.equal(startRes.body.data.totalQuestions, 2);
+    assert.equal(startRes.body.data.questions.length, 2);
+    assert.equal(startRes.body.data.variantMaxMarks, 4);
+    assert.equal(startRes.body.data.variantPassingMarks, 2);
     assert.equal(
       JSON.stringify(startRes.body.data).includes('correctOption'),
       false,
@@ -319,7 +351,7 @@ describe('MCQ Creation, Randomization, Odd/Even Variants & Answer-Key Privacy', 
     assert.equal(submitRes.status, 200);
     assert.equal(submitRes.body.data.correctCount, 1);
     assert.equal(submitRes.body.data.obtainedMarks, 2);
-    assert.equal(submitRes.body.data.percentage, 100);
+    assert.equal(submitRes.body.data.percentage, 50);
     assert.equal(submitRes.body.data.passed, true);
     assert.equal(
       JSON.stringify(submitRes.body.data).includes(storedAnswerKey[presentedQ.questionId]!),
@@ -389,7 +421,127 @@ describe('MCQ Creation, Randomization, Odd/Even Variants & Answer-Key Privacy', 
       });
     assert.equal(emptySubmitRes.status, 200);
     assert.equal(emptySubmitRes.body.data.obtainedMarks, 0);
-    assert.equal(emptySubmitRes.body.data.unansweredCount, 1);
+    assert.equal(emptySubmitRes.body.data.unansweredCount, 2);
+  });
+
+  it('repairs stale truncated ODD_EVEN attempts on resume and preserves full 4-question bank for Roll Nos', async () => {
+    const app = createApp();
+    const fullQuestions = [1, 2, 3, 4].map((n) => ({
+      id: `q4-${n}`,
+      prompt: `Revision Question ${n}?`,
+      marks: 1,
+      options: [
+        { optionId: `q4-${n}-a`, text: 'Opt A' },
+        { optionId: `q4-${n}-b`, text: 'Opt B' },
+        { optionId: `q4-${n}-c`, text: 'Opt C' },
+        { optionId: `q4-${n}-d`, text: 'Opt D' },
+      ],
+    }));
+
+    let staleAttempt: any = {
+      _id: 'att-stale-1',
+      testId: 'mcq-4',
+      studentId: 'student-even',
+      status: 'IN_PROGRESS',
+      variantCode: 'SET_A',
+      totalQuestions: 2,
+      variantMaxMarks: 2,
+      variantPassingMarks: 1,
+      startedAt: new Date(),
+      expiresAt: new Date(Date.now() + 15 * 60_000),
+      presentedQuestions: [
+        {
+          questionId: 'q4-1',
+          sequenceNumber: 1,
+          prompt: 'Revision Question 1?',
+          marks: 1,
+          options: fullQuestions[0]!.options.map((o, i) => ({
+            optionId: o.optionId,
+            displayLabel: (['A', 'B', 'C', 'D'] as const)[i]!,
+            text: o.text,
+          })),
+        },
+        {
+          questionId: 'q4-3',
+          sequenceNumber: 2,
+          prompt: 'Revision Question 3?',
+          marks: 1,
+          options: fullQuestions[2]!.options.map((o, i) => ({
+            optionId: o.optionId,
+            displayLabel: (['A', 'B', 'C', 'D'] as const)[i]!,
+            text: o.text,
+          })),
+        },
+      ],
+      selectedOptionIdsByQuestionId: { 'q4-1': 'q4-1-a' },
+    };
+
+    mock.method(UserModel, 'findById', () =>
+      makeQueryStub({
+        status: 'ACTIVE',
+        tokenVersion: 0,
+        classId: 'cls-10a',
+        fullName: 'Even Roll Student',
+        rollNumber: '10A-02',
+      }),
+    );
+    mock.method(UserModel, 'findOne', () =>
+      makeQueryStub({
+        _id: 'student-even',
+        instituteId: 'inst-1',
+        classId: 'cls-10a',
+        fullName: 'Even Roll Student',
+        rollNumber: '10A-02',
+      }),
+    );
+    mock.method(EnrollmentModel, 'find', () =>
+      makeQueryStub([{ classId: 'cls-10a' }]),
+    );
+    mock.method(McqTestModel, 'findOne', () =>
+      makeQueryStub({
+        _id: 'mcq-4',
+        instituteId: 'inst-1',
+        title: 'Revision Test',
+        subjectName: 'Mathematics',
+        classId: 'cls-10a',
+        durationMinutes: 15,
+        targetQuestionCount: 4,
+        totalMaxMarks: 4,
+        passingMarks: 2,
+        questionOrderMode: 'ODD_EVEN',
+        shuffleOptions: false,
+        status: 'PUBLISHED',
+        eligibleStudentIds: [],
+        questions: fullQuestions,
+      }),
+    );
+    mock.method(McqAttemptModel, 'findOne', () => makeQueryStub(staleAttempt));
+    mock.method(McqAttemptModel, 'updateOne', async (_f: any, upd: any) => {
+      staleAttempt = { ...staleAttempt, ...upd.$set };
+      return { modifiedCount: 1 };
+    });
+
+    const res = await request(app)
+      .post('/api/v1/examinations/mcq-4/mcq/start')
+      .set('Authorization', `Bearer ${tokenFor('student-even', 'student')}`);
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.variantCode, 'SET_B');
+    assert.equal(res.body.data.totalQuestions, 4);
+    assert.equal(res.body.data.questions.length, 4);
+    assert.equal(res.body.data.variantMaxMarks, 4);
+    assert.equal(res.body.data.variantPassingMarks, 2);
+    assert.deepEqual(
+      res.body.data.questions.map((q: any) => q.questionId),
+      ['q4-2', 'q4-4', 'q4-1', 'q4-3'],
+    );
+    assert.deepEqual(
+      res.body.data.questions.map((q: any) => q.sequenceNumber),
+      [1, 2, 3, 4],
+    );
+    assert.deepEqual(res.body.data.selectedOptionIdsByQuestionId, {
+      'q4-1': 'q4-1-a',
+    });
   });
 
   it('allows newly enrolled students matched via EnrollmentModel to see and start class-wide published MCQ tests', async () => {

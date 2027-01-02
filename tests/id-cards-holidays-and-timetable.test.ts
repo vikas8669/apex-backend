@@ -95,6 +95,8 @@ describe('Student ID Cards, Hybrid Date-Holidays, Holiday Reminders, Timetable C
         role: 'student',
         status: 'ACTIVE',
         fullName: 'Ananya Gupta',
+        fatherName: 'Rajesh Gupta',
+        address: '42 Model Town, Jalandhar',
         username: 'ananya.secret.username',
         email: 'ananya@private.test',
         phone: '+919999999999',
@@ -142,6 +144,8 @@ describe('Student ID Cards, Hybrid Date-Holidays, Holiday Reminders, Timetable C
 
     assert.equal(issueRes.status, 201);
     assert.ok(issueRes.body.data.qrPayload);
+    assert.equal(issueRes.body.data.fatherName, 'Rajesh Gupta');
+    assert.equal(issueRes.body.data.studentAddress, '42 Model Town, Jalandhar');
     // QR payload is strictly opaque identifier — never contains rollNumber or name
     assert.equal(issueRes.body.data.qrPayload.includes('Ananya'), false);
     assert.equal(issueRes.body.data.qrPayload.includes('10-042'), false);

@@ -66,9 +66,24 @@ export function shuffleWithSeed<T>(items: readonly T[], seed: number): T[] {
   return result;
 }
 
+export function parseRollNumberParity(
+  rollNumber?: string | null,
+): 'ODD' | 'EVEN' | null {
+  if (!rollNumber) return null;
+  const trimmed = rollNumber.trim();
+  if (!trimmed) return null;
+  const match = /(\d+)\D*$/.exec(trimmed);
+  if (!match?.[1]) return null;
+  const numeric = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(numeric)) return null;
+  return numeric % 2 === 1 ? 'ODD' : 'EVEN';
+}
+
 /**
- * Splits a question pool into balanced Set A (odd-positioned) and Set B
- * (even-positioned) variants while minimizing mark differences when weights vary.
+ * Generates Roll-Number-wise Set A (Odd Roll Nos) & Set B (Even Roll Nos)
+ * ordering using ALL questions in the test (never removes or halves questions):
+ * - Set A (Odd Roll): Odd-positioned questions (Q1, Q3, Q5...) followed by Even-positioned (Q2, Q4, Q6...).
+ * - Set B (Even Roll): Even-positioned questions (Q2, Q4, Q6...) followed by Odd-positioned (Q1, Q3, Q5...).
  */
 export function splitOddEvenBalancedSets(
   questions: readonly McqQuestionPromptSubdoc[],
@@ -78,71 +93,26 @@ export function splitOddEvenBalancedSets(
   readonly setAMarks: number;
   readonly setBMarks: number;
 } {
-  const allEqualMarks = questions.every((q) => q.marks === questions[0]?.marks);
+  const oddIndexed: McqQuestionPromptSubdoc[] = [];
+  const evenIndexed: McqQuestionPromptSubdoc[] = [];
 
-  if (allEqualMarks) {
-    const setA: McqQuestionPromptSubdoc[] = [];
-    const setB: McqQuestionPromptSubdoc[] = [];
-    questions.forEach((q, idx) => {
-      if (idx % 2 === 0) {
-        setA.push(q);
-      } else {
-        setB.push(q);
-      }
-    });
-    return {
-      setA,
-      setB,
-      setAMarks: setA.reduce((s, q) => s + q.marks, 0),
-      setBMarks: setB.reduce((s, q) => s + q.marks, 0),
-    };
-  }
-
-  const indexed = questions.map((question, originalIndex) => ({
-    question,
-    originalIndex,
-  }));
-  indexed.sort(
-    (a, b) => b.question.marks - a.question.marks || a.originalIndex - b.originalIndex,
-  );
-
-  const chosenA: typeof indexed = [];
-  const chosenB: typeof indexed = [];
-  let sumA = 0;
-  let sumB = 0;
-  const maxPerSide = Math.ceil(indexed.length / 2);
-
-  for (let idx = 0; idx < indexed.length; idx += 1) {
-    const item = indexed[idx]!;
-    const aFull = chosenA.length >= maxPerSide;
-    const bFull = chosenB.length >= maxPerSide;
-
-    if (aFull) {
-      chosenB.push(item);
-      sumB += item.question.marks;
-    } else if (bFull) {
-      chosenA.push(item);
-      sumA += item.question.marks;
-    } else if (
-      sumA < sumB ||
-      (sumA === sumB && chosenA.length <= chosenB.length && idx % 2 === 0)
-    ) {
-      chosenA.push(item);
-      sumA += item.question.marks;
+  questions.forEach((q, idx) => {
+    if (idx % 2 === 0) {
+      oddIndexed.push(q);
     } else {
-      chosenB.push(item);
-      sumB += item.question.marks;
+      evenIndexed.push(q);
     }
-  }
+  });
 
-  chosenA.sort((a, b) => a.originalIndex - b.originalIndex);
-  chosenB.sort((a, b) => a.originalIndex - b.originalIndex);
+  const setA = [...oddIndexed, ...evenIndexed];
+  const setB = [...evenIndexed, ...oddIndexed];
+  const fullMarks = questions.reduce((s, q) => s + q.marks, 0);
 
   return {
-    setA: chosenA.map((c) => c.question),
-    setB: chosenB.map((c) => c.question),
-    setAMarks: sumA,
-    setBMarks: sumB,
+    setA,
+    setB,
+    setAMarks: fullMarks,
+    setBMarks: fullMarks,
   };
 }
 
@@ -166,8 +136,7 @@ export function buildPresentedMcqQuestions(params: {
     const { setA, setB } = splitOddEvenBalancedSets(params.questions);
     const chosenVariant = params.preferredOddEvenSet ?? 'SET_A';
     variantCode = chosenVariant;
-    const pool = chosenVariant === 'SET_A' ? setA : setB;
-    chosen = shuffleWithSeed(pool, params.seed);
+    chosen = chosenVariant === 'SET_A' ? setA : setB;
   }
 
   const presentedQuestions: PresentedMcqQuestion[] = chosen.map((q, qIdx) => {
@@ -772,7 +741,7 @@ export async function listMcqTests(
       testId: { $in: items.map((t) => String(t._id)) },
     })
       .select(
-        'testId status obtainedMarks variantMaxMarks percentage passed submittedAt studentHistoryDeletedAt',
+        'testId status variantCode obtainedMarks variantMaxMarks variantPassingMarks percentage passed submittedAt studentHistoryDeletedAt',
       )
       .lean();
 
@@ -1093,6 +1062,68 @@ export async function startMcqAttempt(
       };
     }
 
+    let activeVariantCode = existing.variantCode;
+    let activeQuestions = existing.presentedQuestions;
+    let activeTotalQuestions = existing.totalQuestions;
+    let activeMaxMarks = existing.variantMaxMarks;
+    let activePassingMarks = existing.variantPassingMarks;
+
+    // Repair any earlier truncated IN_PROGRESS attempt created under legacy half-split ODD_EVEN
+    if (
+      test.questionOrderMode === 'ODD_EVEN' &&
+      existing.presentedQuestions.length < test.questions.length
+    ) {
+      const parity = parseRollNumberParity(student.rollNumber);
+      const preferredSet: 'SET_A' | 'SET_B' =
+        parity === 'ODD'
+          ? 'SET_A'
+          : parity === 'EVEN'
+            ? 'SET_B'
+            : existing.variantCode === 'SET_B'
+              ? 'SET_B'
+              : 'SET_A';
+      const rebuilt = buildPresentedMcqQuestions({
+        questions: test.questions,
+        questionOrderMode: test.questionOrderMode,
+        shuffleOptions: test.shuffleOptions,
+        preferredOddEvenSet: preferredSet,
+        seed: generateCryptoSeed(),
+      });
+      const existingByQId = new Map(
+        existing.presentedQuestions.map((pq) => [pq.questionId, pq]),
+      );
+      const upgradedQuestions = rebuilt.presentedQuestions.map((pq, idx) => ({
+        ...pq,
+        sequenceNumber: idx + 1,
+        options: (existingByQId.get(pq.questionId)?.options ?? pq.options).map(
+          (o) => ({ ...o }),
+        ),
+      }));
+      const repairedPassingMarks =
+        test.totalMaxMarks > 0 && rebuilt.variantMaxMarks >= test.totalMaxMarks
+          ? test.passingMarks
+          : existing.variantPassingMarks;
+
+      await McqAttemptModel.updateOne(
+        { _id: existing._id },
+        {
+          $set: {
+            variantCode: rebuilt.variantCode,
+            presentedQuestions: upgradedQuestions,
+            totalQuestions: upgradedQuestions.length,
+            variantMaxMarks: rebuilt.variantMaxMarks,
+            variantPassingMarks: repairedPassingMarks,
+          },
+        },
+      );
+
+      activeVariantCode = rebuilt.variantCode;
+      activeQuestions = upgradedQuestions;
+      activeTotalQuestions = upgradedQuestions.length;
+      activeMaxMarks = rebuilt.variantMaxMarks;
+      activePassingMarks = repairedPassingMarks;
+    }
+
     return {
       status: 'IN_PROGRESS' as const,
       attemptId: String(existing._id),
@@ -1100,15 +1131,15 @@ export async function startMcqAttempt(
       title: test.title,
       subjectName: test.subjectName,
       instructions: test.instructions,
-      variantCode: existing.variantCode,
+      variantCode: activeVariantCode,
       durationMinutes: test.durationMinutes,
-      totalQuestions: existing.totalQuestions,
-      variantMaxMarks: existing.variantMaxMarks,
-      variantPassingMarks: existing.variantPassingMarks,
+      totalQuestions: activeTotalQuestions,
+      variantMaxMarks: activeMaxMarks,
+      variantPassingMarks: activePassingMarks,
       startedAt: existing.startedAt.toISOString(),
       expiresAt: existing.expiresAt.toISOString(),
       remainingSeconds: Math.max(0, Math.floor(remainingMs / 1000)),
-      questions: existing.presentedQuestions,
+      questions: activeQuestions,
       selectedOptionIdsByQuestionId:
         existing.selectedOptionIdsByQuestionId ?? {},
     };
@@ -1116,11 +1147,18 @@ export async function startMcqAttempt(
 
   let preferredOddEvenSet: 'SET_A' | 'SET_B' = 'SET_A';
   if (test.questionOrderMode === 'ODD_EVEN') {
-    const [countA, countB] = await Promise.all([
-      McqAttemptModel.countDocuments({ testId, variantCode: 'SET_A' }),
-      McqAttemptModel.countDocuments({ testId, variantCode: 'SET_B' }),
-    ]);
-    preferredOddEvenSet = countA <= countB ? 'SET_A' : 'SET_B';
+    const parity = parseRollNumberParity(student.rollNumber);
+    if (parity === 'ODD') {
+      preferredOddEvenSet = 'SET_A';
+    } else if (parity === 'EVEN') {
+      preferredOddEvenSet = 'SET_B';
+    } else {
+      const [countA, countB] = await Promise.all([
+        McqAttemptModel.countDocuments({ testId, variantCode: 'SET_A' }),
+        McqAttemptModel.countDocuments({ testId, variantCode: 'SET_B' }),
+      ]);
+      preferredOddEvenSet = countA <= countB ? 'SET_A' : 'SET_B';
+    }
   }
 
   const built = buildPresentedMcqQuestions({
@@ -1133,9 +1171,12 @@ export async function startMcqAttempt(
 
   const variantPassingMarks =
     test.totalMaxMarks > 0
-      ? Math.round(
-          ((test.passingMarks * built.variantMaxMarks) / test.totalMaxMarks) * 100,
-        ) / 100
+      ? built.variantMaxMarks >= test.totalMaxMarks
+        ? test.passingMarks
+        : Math.round(
+            ((test.passingMarks * built.variantMaxMarks) / test.totalMaxMarks) *
+              100,
+          ) / 100
       : 0;
 
   const startedAt = new Date();

@@ -548,4 +548,92 @@ describe('Part 3: Notifications, Parent Access/IDOR, CSV/PDF Reports & Media Sec
     assert.equal(getOwnMediaRes.status, 200);
     assert.match(getOwnMediaRes.body.data.secureUrl, /cloudinary/);
   });
+
+  it('allows Admin to create parent profile linked to registered student with display name, mobile & credentials, and enforces RBAC', async () => {
+    const app = createApp();
+    let createdParentDoc: any = null;
+    let studentSyncUpdate: any = null;
+
+    mock.method(UserModel, 'findById', () =>
+      makeQueryStub({ status: 'ACTIVE', tokenVersion: 0 }),
+    );
+    mock.method(UserModel, 'findOne', (filter: any) => {
+      if (filter.role === 'parent') {
+        return makeQueryStub(createdParentDoc);
+      }
+      return makeQueryStub(null);
+    });
+    mock.method(UserModel, 'find', () => makeQueryStub([{ _id: 'stu-1' }]));
+    mock.method(UserModel, 'create', async (doc: any) => {
+      const target = Array.isArray(doc) ? doc[0] : doc;
+      createdParentDoc = {
+        _id: 'par-created-1',
+        ...target,
+      };
+      return createdParentDoc;
+    });
+    mock.method(UserModel, 'updateMany', async (_filter: any, update: any) => {
+      studentSyncUpdate = update.$set;
+      return { modifiedCount: 1 };
+    });
+    mock.method(UserModel, 'findOneAndUpdate', (_filter: any, update: any) =>
+      makeQueryStub({
+        ...createdParentDoc,
+        ...(update.$set ?? {}),
+      }),
+    );
+    mock.method(AuditLogModel, 'create', async () => ({}));
+
+    const forbidRes = await request(app)
+      .post('/api/v1/admin/parents')
+      .set('Authorization', `Bearer ${tokenFor('teacher-1', 'teacher')}`)
+      .send({
+        username: 'rajesh.parent',
+        fullName: 'Rajesh Sharma',
+        phone: '9876543210',
+        password: 'Password@123',
+        linkedStudentIds: ['stu-1'],
+      });
+    assert.equal(forbidRes.status, 403);
+
+    const missingStudentRes = await request(app)
+      .post('/api/v1/admin/parents')
+      .set('Authorization', `Bearer ${tokenFor('admin-1', 'admin')}`)
+      .send({
+        username: 'rajesh.parent',
+        fullName: 'Rajesh Sharma',
+        phone: '9876543210',
+        password: 'Password@123',
+        linkedStudentIds: [],
+      });
+    assert.equal(missingStudentRes.status, 400);
+
+    const createRes = await request(app)
+      .post('/api/v1/admin/parents')
+      .set('Authorization', `Bearer ${tokenFor('admin-1', 'admin')}`)
+      .send({
+        username: 'rajesh.parent',
+        fullName: 'Rajesh Sharma',
+        phone: '9876543210',
+        password: 'Password@123',
+        linkedStudentIds: ['stu-1'],
+      });
+
+    assert.equal(createRes.status, 201);
+    assert.equal(createRes.body.data.role, 'parent');
+    assert.equal(createRes.body.data.fullName, 'Rajesh Sharma');
+    assert.equal(createRes.body.data.phone, '9876543210');
+    assert.equal(createRes.body.data.passwordHash, undefined);
+    assert.deepEqual(createRes.body.data.linkedStudentIds, ['stu-1']);
+    assert.equal(studentSyncUpdate?.fatherName, 'Rajesh Sharma');
+
+    const linkByUsernameRes = await request(app)
+      .post('/api/v1/admin/parents/link')
+      .set('Authorization', `Bearer ${tokenFor('admin-1', 'admin')}`)
+      .send({
+        parentUsername: 'rajesh.parent',
+        studentId: 'stu-1',
+      });
+    assert.equal(linkByUsernameRes.status, 200);
+  });
 });

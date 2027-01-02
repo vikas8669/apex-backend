@@ -23,6 +23,9 @@ export interface SafeUserProfile {
   readonly instituteId: string;
   readonly username: string;
   readonly fullName: string;
+  readonly fatherName?: string;
+  readonly motherName?: string;
+  readonly address?: string;
   readonly email?: string;
   readonly phone?: string;
   readonly role: UserRole;
@@ -68,6 +71,9 @@ export function sanitizeUserForClient(
     | 'instituteId'
     | 'username'
     | 'fullName'
+    | 'fatherName'
+    | 'motherName'
+    | 'address'
     | 'email'
     | 'phone'
     | 'role'
@@ -87,6 +93,9 @@ export function sanitizeUserForClient(
     instituteId: doc.instituteId,
     username: doc.username,
     fullName: doc.fullName,
+    ...(doc.fatherName ? { fatherName: doc.fatherName } : {}),
+    ...(doc.motherName ? { motherName: doc.motherName } : {}),
+    ...(doc.address ? { address: doc.address } : {}),
     ...(doc.email ? { email: doc.email } : {}),
     ...(doc.phone ? { phone: doc.phone } : {}),
     role: doc.role,
@@ -570,6 +579,9 @@ export async function changeOwnPassword(
 export async function bootstrapFirstAdmin(params: {
   readonly username: string;
   readonly fullName: string;
+  readonly fatherName?: string;
+  readonly motherName?: string;
+  readonly address?: string;
   readonly email?: string;
   readonly phone?: string;
   readonly password: string;

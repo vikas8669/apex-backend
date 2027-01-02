@@ -15,7 +15,7 @@ import {
   errorHandlerMiddleware,
   notFoundMiddleware,
 } from './middleware/error.middleware';
-import { globalApiRateLimiter } from './middleware/rate-limit.middleware';
+// import { globalApiRateLimiter } from './middleware/rate-limit.middleware';
 import { requestIdMiddleware } from './middleware/request-id.middleware';
 import { sanitizeMiddleware } from './middleware/sanitize.middleware';
 import { v1Router } from './routes/index';
@@ -67,7 +67,7 @@ export function createApp(): Express {
     });
   });
 
-  app.use(API_PREFIX, globalApiRateLimiter, v1Router);
+  app.use(API_PREFIX,  v1Router);
 
   app.use(notFoundMiddleware);
   app.use(errorHandlerMiddleware);
